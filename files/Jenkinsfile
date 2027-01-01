@@ -1,0 +1,77 @@
+pipeline {
+    agent any
+
+    tools {
+        maven 'Maven-3.9'
+    }
+
+    environment {
+        DOCKERHUB_CREDENTIALS = credentials('dockerhub-credentials-id')
+        DOCKER_IMAGE = "${DOCKERHUB_CREDENTIALS_USR}/java-cicd-demo"
+        IMAGE_TAG = "${BUILD_NUMBER}"
+        EC2_HOST = "ubuntu@<YOUR_EC2_PUBLIC_IP>"
+    }
+
+    stages {
+        stage('Checkout Code') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build with Maven') {
+            steps {
+                sh 'mvn clean compile'
+            }
+        }
+
+        stage('Run Unit Tests') {
+            steps {
+                sh 'mvn test'
+            }
+        }
+
+        stage('Package JAR Artifact') {
+            steps {
+                sh 'mvn package -DskipTests'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh "docker build -t ${DOCKER_IMAGE}:${IMAGE_TAG} -t ${DOCKER_IMAGE}:latest ."
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                sh 'echo $DOCKERHUB_CREDENTIALS_PSW | docker login -u $DOCKERHUB_CREDENTIALS_USR --password-stdin'
+                sh "docker push ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                sh "docker push ${DOCKER_IMAGE}:latest"
+            }
+        }
+
+        stage('Deploy to AWS EC2') {
+            steps {
+                sshagent(['ec2-ssh-key-id']) {
+                    sh """
+                        scp -o StrictHostKeyChecking=no scripts/deploy.sh ${EC2_HOST}:~/deploy.sh
+                        ssh -o StrictHostKeyChecking=no ${EC2_HOST} "chmod +x ~/deploy.sh && ~/deploy.sh ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                    """
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker logout || true'
+        }
+        success {
+            echo "Pipeline succeeded! Application deployed to AWS EC2."
+        }
+        failure {
+            echo "Pipeline failed. Check stage logs for details."
+        }
+    }
+}
